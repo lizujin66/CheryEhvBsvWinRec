@@ -1,0 +1,915 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>周视 Linux ADB 拉流预览与录制客户端</title>
+<style>
+  :root {
+    --bg: #0f141c;
+    --panel: #161d28;
+    --panel-alt: #1d2635;
+    --border: #2a3649;
+    --text: #e6edf7;
+    --muted: #8fa3bf;
+    --primary: #3b82f6;
+    --primary-hover: #2563eb;
+    --success: #22c55e;
+    --warning: #f59e0b;
+    --danger: #ef4444;
+    --danger-hover: #dc2626;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    font-size: 13px;
+  }
+  header {
+    height: 48px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 500;
+    background: var(--panel-alt); border: 1px solid var(--border); color: var(--muted);
+  }
+  .badge.ok { color: #86efac; border-color: #166534; background: rgba(34,197,94,.12); }
+  .badge.warn { color: #fcd34d; border-color: #854d0e; background: rgba(245,158,11,.12); }
+  .badge.err { color: #fca5a5; border-color: #991b1b; background: rgba(239,68,68,.12); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .dot.pulse { animation: pulse 1.2s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+
+  .layout {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 350px 1fr;
+    min-height: 0;
+  }
+  aside {
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    overflow-y: auto;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  main {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 12px;
+    gap: 12px;
+    overflow-y: auto;
+  }
+  .card {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .card-title {
+    font-weight: 600;
+    font-size: 13px;
+    color: #cbd5e1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
+  input, select {
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 13px;
+    outline: none;
+    width: 100%;
+  }
+  input:focus, select:focus { border-color: var(--primary); }
+  button {
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background .15s, border-color .15s, opacity .15s;
+    white-space: nowrap;
+  }
+  button:hover:not(:disabled) { background: #263245; border-color: #425573; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  button.primary:hover:not(:disabled) { background: var(--primary-hover); }
+  button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+  button.danger:hover:not(:disabled) { background: var(--danger-hover); }
+  button.success { background: #16a34a; border-color: #16a34a; color: #fff; }
+  button.success:hover:not(:disabled) { background: #15803d; }
+  button.sm { padding: 4px 8px; font-size: 12px; }
+
+  .cam-list { display: flex; flex-direction: column; gap: 6px; }
+  .cam-item {
+    border: 1px solid var(--border);
+    background: var(--bg);
+    border-radius: 6px;
+    padding: 8px 10px;
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    transition: border-color .15s, background .15s;
+  }
+  .cam-item:hover { border-color: #4c6487; }
+  .cam-item.active { border-color: var(--primary); background: rgba(59,130,246,.14); }
+  .cam-name { font-weight: 600; font-size: 13px; }
+  .cam-meta { color: var(--muted); font-size: 11px; margin-top: 2px; }
+
+  .control-bar {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .ctrl-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 10px;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .ctrl-label { color: var(--muted); font-size: 12px; font-weight: 600; margin-right: 4px; }
+
+  .stage-wrap {
+    position: relative;
+    background: #05070a;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    flex: 1;
+    min-height: 360px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  canvas {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    display: block;
+  }
+  .stage-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    color: var(--muted);
+    background: rgba(5,7,10,.72);
+    pointer-events: none;
+    text-align: center;
+    padding: 20px;
+  }
+  .stage-overlay.hidden { display: none; }
+  .osd-bar {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: space-between;
+    pointer-events: none;
+  }
+  .osd-pill {
+    background: rgba(15,20,28,.82);
+    border: 1px solid rgba(255,255,255,.12);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 12px;
+    color: #dbeafe;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .report-box {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-size: 12px;
+    line-height: 1.55;
+    color: #cbd5e1;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .report-box.ok { border-color: #166534; }
+  .report-box.err { border-color: #991b1b; color: #fecaca; }
+
+  .history-wrap {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    max-height: 210px;
+    overflow-y: auto;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+
+  .toast {
+    position: fixed;
+    top: 58px;
+    right: 18px;
+    z-index: 100;
+    padding: 10px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: #1e293b;
+    color: #fff;
+    box-shadow: 0 8px 24px rgba(0,0,0,.45);
+    max-width: 420px;
+    display: none;
+  }
+  .toast.show { display: block; }
+  .toast.error { background: #7f1d1d; border-color: #ef4444; }
+  .toast.success { background: #14532d; border-color: #22c55e; }
+  .hint { font-size: 11px; color: var(--muted); line-height: 1.45; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>周视 Linux ADB 拉流客户端</span>
+    <span id="connBadge" class="badge"><span class="dot"></span>未连接</span>
+    <span id="tunnelBadge" class="badge" style="display:none"></span>
+  </div>
+  <div class="row">
+    <span id="wsBadge" class="badge">WS 连接中...</span>
+    <span id="decoderBadge" class="badge">WebCodecs 检测中</span>
+  </div>
+</header>
+
+<div class="layout">
+  <aside>
+    <!-- 1. ADB 连接 -->
+    <div class="card">
+      <div class="card-title">
+        <span>1. ADB 设备与端口配置</span>
+        <button class="sm" id="btnRefreshDev">刷新设备</button>
+      </div>
+      <label>
+        ADB 设备（自动识别周视 Linux 板）
+        <select id="selDevice"></select>
+      </label>
+      <label>
+        Linux 监听 IP（默认 0.0.0.0；若为固定内网 IP 请直接填写）
+        <input id="inpHost" type="text" value="0.0.0.0" placeholder="0.0.0.0 或 192.168.x.x">
+      </label>
+      <div class="grid2">
+        <label>
+          HTTP 控制端口
+          <input id="inpCtrlPort" type="number" value="48765" min="1" max="65535">
+        </label>
+        <label>
+          TCP 视频流端口
+          <input id="inpStreamPort" type="number" value="48766" min="1" max="65535">
+        </label>
+      </div>
+      <div class="row">
+        <button class="primary" style="flex:1" id="btnConnect">连接并检查服务</button>
+        <button id="btnDisconnect" disabled>断开</button>
+      </div>
+      <div id="adbPathHint" class="hint"></div>
+    </div>
+
+    <!-- 2. 服务状态与拉流测试 -->
+    <div class="card">
+      <div class="card-title">
+        <span>2. 服务检查与拉流自检</span>
+      </div>
+      <div class="row">
+        <button style="flex:1" id="btnCheckHealth" disabled>检查服务状态</button>
+        <button style="flex:1" id="btnTestStream" disabled>测试拉流</button>
+      </div>
+      <div id="healthBox" class="report-box">尚未检查服务</div>
+      <div id="forceStopRow" class="row" style="display:none">
+        <button class="danger sm" style="flex:1" id="btnForceStop">停止远端残留会话</button>
+      </div>
+      <div id="testBox" class="report-box" style="display:none"></div>
+    </div>
+
+    <!-- 3. 摄像头列表 -->
+    <div class="card">
+      <div class="card-title">
+        <span>3. Linux 摄像头列表</span>
+        <span id="camCount" class="hint">0 路</span>
+      </div>
+      <div id="camList" class="cam-list">
+        <div class="hint">连接服务后自动拉取摄像头列表</div>
+      </div>
+    </div>
+
+    <!-- 4. 录制保存目录 -->
+    <div class="card">
+      <div class="card-title">
+        <span>4. 录制保存目录</span>
+        <button class="sm" id="btnOpenDir">打开目录</button>
+      </div>
+      <div class="row">
+        <input id="inpSaveDir" type="text" placeholder="recordings">
+        <button class="sm" id="btnSetSaveDir">应用</button>
+      </div>
+    </div>
+  </aside>
+
+  <main>
+    <!-- 独立控制栏：预览与录制分开控制、互不干扰 -->
+    <div class="control-bar">
+      <div class="ctrl-group">
+        <span class="ctrl-label">实时预览</span>
+        <button class="primary sm" id="btnPreviewStart" disabled>开启预览</button>
+        <button class="sm" id="btnPreviewStop" disabled>关闭预览</button>
+        <button class="sm" id="btnSnapshot" disabled>截图</button>
+        <span id="previewBadge" class="badge">未开启</span>
+      </div>
+      <div class="ctrl-group">
+        <span class="ctrl-label">本地录制 (MP4)</span>
+        <button class="success sm" id="btnRecStart" disabled>开始录制</button>
+        <button class="danger sm" id="btnRecStop" disabled>结束录制</button>
+        <span id="recBadge" class="badge">未录制</span>
+      </div>
+    </div>
+
+    <!-- 视频预览画布 -->
+    <div class="stage-wrap" id="stageWrap">
+      <canvas id="videoCanvas" width="1920" height="1280"></canvas>
+      <div class="stage-overlay" id="stageOverlay">
+        <div style="font-size:16px;font-weight:600;color:#e2e8f0" id="overlayTitle">预览未开启</div>
+        <div id="overlaySub">连接设备并选择摄像头后，可独立点击「开启预览」或「开始录制」</div>
+      </div>
+      <div class="osd-bar">
+        <div class="osd-pill" id="osdLeft">摄像头: - | 分辨率: -</div>
+        <div class="osd-pill" id="osdRight">FPS: 0.0 | 码率: 0 kbps | 收帧: 0</div>
+      </div>
+    </div>
+
+    <!-- 录制历史 -->
+    <div class="history-wrap">
+      <div class="card-title" style="margin-bottom:6px">
+        <span>录制历史记录（本地 MP4 + 元数据）</span>
+        <span class="hint">预览开关不影响后台录制写盘</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>文件名</th>
+            <th>摄像头</th>
+            <th>状态</th>
+            <th>帧数 / 时长</th>
+            <th>大小</th>
+            <th>说明</th>
+          </tr>
+        </thead>
+        <tbody id="historyBody">
+          <tr><td colspan="6" style="color:var(--muted);text-align:center">暂无录制记录</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+
+  let state = null;
+  let selectedCamera = '';
+  let remoteBusySessionId = '';
+  let ws = null;
+
+  // WebCodecs H.264 Decoder state
+  let decoder = null;
+  let spsBytes = null;
+  let ppsBytes = null;
+  let needKeyframe = true;
+  let decodedFrames = 0;
+  const canvas = $('videoCanvas');
+  const ctx = canvas.getContext('2d');
+
+  const hasWebCodecs = typeof VideoDecoder !== 'undefined' && typeof EncodedVideoChunk !== 'undefined';
+  $('decoderBadge').textContent = hasWebCodecs ? 'WebCodecs 硬解就绪' : '浏览器不支持 WebCodecs';
+  $('decoderBadge').className = 'badge ' + (hasWebCodecs ? 'ok' : 'err');
+
+  function showToast(msg, type = '') {
+    const el = $('toast');
+    el.textContent = msg;
+    el.className = 'toast show ' + type;
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => el.classList.remove('show'), 4000);
+  }
+
+  async function api(url, body) {
+    const opts = body !== undefined
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      : { method: 'GET' };
+    const resp = await fetch(url, opts);
+    const data = await resp.json();
+    if (!resp.ok && data.error) throw new Error(data.error);
+    return data;
+  }
+
+  function b64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function concatBytes(...arrays) {
+    let total = 0;
+    for (const a of arrays) total += a.length;
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const a of arrays) { out.set(a, off); off += a.length; }
+    return out;
+  }
+
+  function resetDecoder() {
+    if (decoder) {
+      try { decoder.close(); } catch (_) {}
+      decoder = null;
+    }
+    needKeyframe = true;
+  }
+
+  function configureDecoder(cfg) {
+    if (!hasWebCodecs) return;
+    resetDecoder();
+    spsBytes = b64ToBytes(cfg.sps);
+    ppsBytes = b64ToBytes(cfg.pps);
+    canvas.width = cfg.width || 1920;
+    canvas.height = cfg.height || 1280;
+
+    decoder = new VideoDecoder({
+      output(frame) {
+        try {
+          if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+            canvas.width = frame.displayWidth;
+            canvas.height = frame.displayHeight;
+          }
+          ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+          decodedFrames++;
+          $('stageOverlay').classList.add('hidden');
+        } finally {
+          frame.close();
+        }
+      },
+      error(err) {
+        console.error('VideoDecoder error:', err);
+        needKeyframe = true;
+      }
+    });
+
+    decoder.configure({
+      codec: cfg.codec || 'avc1.640028',
+      codedWidth: cfg.width,
+      codedHeight: cfg.height,
+      optimizeForLatency: true,
+      avc: { format: 'annexb' }
+    });
+    needKeyframe = true;
+  }
+
+  function handleVideoFrame(buf) {
+    if (!decoder || decoder.state !== 'configured') return;
+    if (!state || !state.stats || !state.stats.previewActive) return;
+
+    const view = new DataView(buf);
+    const isKey = (view.getUint8(1) & 1) === 1;
+    // Read 64-bit big-endian ptsUs (safe up to 2^53)
+    const ptsHi = view.getUint32(10, false);
+    const ptsLo = view.getUint32(14, false);
+    const ptsUs = ptsHi * 4294967296 + ptsLo;
+    let payload = new Uint8Array(buf, 18);
+
+    // Drop non-keyframes if decoder queue backs up to guarantee zero lag & never affect recording
+    if (decoder.decodeQueueSize > 3 && !isKey) {
+      needKeyframe = true;
+      return;
+    }
+    if (needKeyframe) {
+      if (!isKey) return;
+      needKeyframe = false;
+    }
+
+    if (isKey && spsBytes && ppsBytes) {
+      payload = concatBytes(spsBytes, ppsBytes, payload);
+    }
+    try {
+      decoder.decode(new EncodedVideoChunk({
+        type: isKey ? 'key' : 'delta',
+        timestamp: ptsUs,
+        data: payload
+      }));
+    } catch (e) {
+      console.error('decode error:', e);
+      needKeyframe = true;
+    }
+  }
+
+  function connectWS() {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${proto}//${location.host}/ws`);
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => {
+      $('wsBadge').textContent = '本地通信正常';
+      $('wsBadge').className = 'badge ok';
+    };
+    ws.onclose = () => {
+      $('wsBadge').textContent = 'WS 重连中...';
+      $('wsBadge').className = 'badge warn';
+      setTimeout(connectWS, 1500);
+    };
+    ws.onmessage = (ev) => {
+      if (typeof ev.data === 'string') {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'snapshot') {
+          renderState(msg.data);
+        } else if (msg.type === 'toast') {
+          showToast(msg.data.message, msg.data.level);
+        }
+      } else {
+        const arr = new Uint8Array(ev.data);
+        if (arr.length < 2) return;
+        if (arr[0] === 0x01) {
+          const cfgText = new TextDecoder().decode(arr.subarray(1));
+          configureDecoder(JSON.parse(cfgText));
+        } else if (arr[0] === 0x02) {
+          handleVideoFrame(ev.data);
+        }
+      }
+    };
+  }
+
+  function formatBytes(n) {
+    if (!n) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return n.toFixed(i === 0 ? 0 : 2) + ' ' + units[i];
+  }
+
+  function renderState(s) {
+    const prevPreview = state?.stats?.previewActive;
+    state = s;
+    const st = s.stats || {};
+
+    // Connection badges
+    if (s.connected && s.tunnel) {
+      $('connBadge').innerHTML = `<span class="dot"></span>已连接 ${s.tunnel.serial}`;
+      $('connBadge').className = 'badge ok';
+      const modeText = s.tunnel.mode === 'ip_bridge'
+        ? `固定IP桥接 -> ${s.tunnel.targetHost}:${s.tunnel.remoteCtrlPort}/${s.tunnel.remoteStreamPort}`
+        : `ADB 端口转发 -> :${s.tunnel.remoteCtrlPort}/:${s.tunnel.remoteStreamPort}`;
+      $('tunnelBadge').textContent = modeText;
+      $('tunnelBadge').style.display = 'inline-flex';
+    } else {
+      $('connBadge').innerHTML = '<span class="dot"></span>未连接';
+      $('connBadge').className = 'badge';
+      $('tunnelBadge').style.display = 'none';
+    }
+
+    $('btnDisconnect').disabled = !s.connected;
+    $('btnCheckHealth').disabled = !s.connected;
+
+    // Save dir
+    if (document.activeElement !== $('inpSaveDir')) {
+      $('inpSaveDir').value = s.saveDir || '';
+    }
+
+    // Cameras
+    const cams = s.cameras || [];
+    $('camCount').textContent = `${cams.length} 路`;
+    if (cams.length > 0 && !cams.some(c => c.cameraId === selectedCamera)) {
+      selectedCamera = cams[0].cameraId;
+    }
+    if (st.streamActive && st.cameraId) {
+      // Keep visual hint of active stream camera
+    }
+    if (cams.length === 0) {
+      $('camList').innerHTML = '<div class="hint">连接服务后自动拉取摄像头列表</div>';
+    } else {
+      $('camList').innerHTML = cams.map(c => {
+        const active = c.cameraId === selectedCamera;
+        const streaming = st.streamActive && st.cameraId === c.cameraId;
+        return `<div class="cam-item ${active ? 'active' : ''}" data-cam="${c.cameraId}">
+          <div>
+            <div class="cam-name">${c.name} (${c.cameraId})</div>
+            <div class="cam-meta">${c.width}×${c.height} · ${c.fps} fps · ${c.format}</div>
+          </div>
+          ${streaming ? '<span class="badge ok">拉流中</span>' : ''}
+        </div>`;
+      }).join('');
+      $('camList').querySelectorAll('.cam-item').forEach(el => {
+        el.onclick = () => {
+          selectedCamera = el.dataset.cam;
+          renderState(state);
+        };
+      });
+    }
+
+    const canOperate = s.connected && cams.length > 0 && selectedCamera !== '';
+    $('btnTestStream').disabled = !canOperate || st.streamActive;
+
+    // Decoupled Preview controls
+    $('btnPreviewStart').disabled = !canOperate || (st.previewActive && st.cameraId === selectedCamera);
+    $('btnPreviewStop').disabled = !st.previewActive;
+    $('btnSnapshot').disabled = !st.previewActive;
+    if (st.previewActive) {
+      $('previewBadge').innerHTML = '<span class="dot pulse"></span>预览中';
+      $('previewBadge').className = 'badge ok';
+    } else {
+      $('previewBadge').textContent = '未开启';
+      $('previewBadge').className = 'badge';
+      if (prevPreview) {
+        resetDecoder();
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+    }
+
+    // Decoupled Recording controls
+    $('btnRecStart').disabled = !canOperate || st.recordingActive;
+    $('btnRecStop').disabled = !st.recordingActive;
+    if (st.recordingActive) {
+      if (st.recordingWaitingIdr) {
+        $('recBadge').innerHTML = '<span class="dot pulse"></span>等待关键帧...';
+        $('recBadge').className = 'badge warn';
+      } else {
+        $('recBadge').innerHTML = `<span class="dot pulse"></span>录制中 ${st.recDurationSec.toFixed(1)}s (${st.recFrames} 帧)`;
+        $('recBadge').className = 'badge err';
+      }
+    } else {
+      $('recBadge').textContent = '未录制';
+      $('recBadge').className = 'badge';
+    }
+
+    // Stage overlay messaging
+    if (!st.previewActive) {
+      $('stageOverlay').classList.remove('hidden');
+      if (st.recordingActive) {
+        $('overlayTitle').textContent = '预览已关闭 — 后台录制持续进行中';
+        $('overlaySub').textContent = `当前正在写入 ${st.recFileName}（已写入 ${st.recFrames} 帧 / ${st.recDurationSec.toFixed(1)}s），可随时重新开启预览而不中断录制`;
+      } else {
+        $('overlayTitle').textContent = '预览未开启';
+        $('overlaySub').textContent = s.connected
+          ? '选择摄像头后，可独立点击「开启预览」或「开始录制」'
+          : '请先在左侧连接 ADB 设备并检查服务';
+      }
+    }
+
+    // OSD
+    $('osdLeft').textContent = `摄像头: ${st.cameraId || selectedCamera || '-'} | 分辨率: ${st.width ? st.width + '×' + st.height : '-'} | 会话: ${st.sessionId || '-'}`;
+    $('osdRight').textContent = `FPS: ${(st.currentFps || 0).toFixed(1)} | 码率: ${Math.round(st.bitrateKbps || 0)} kbps | 总收帧: ${st.streamFrames || 0}` +
+      (st.recordingActive ? ` | 录制帧: ${st.recFrames || 0}` : '');
+
+    // History table
+    const hist = s.history || [];
+    if (hist.length === 0) {
+      $('historyBody').innerHTML = '<tr><td colspan="6" style="color:var(--muted);text-align:center">暂无录制记录</td></tr>';
+    } else {
+      $('historyBody').innerHTML = hist.map(r => `<tr>
+        <td>${r.fileName}</td>
+        <td>${r.cameraId}</td>
+        <td><span class="badge ${r.state === 'COMPLETED' ? 'ok' : 'err'}">${r.state}</span></td>
+        <td>${r.frameCount} 帧 / ${r.durationSec.toFixed(1)}s</td>
+        <td>${formatBytes(r.fileSize)}</td>
+        <td style="color:var(--muted)">${r.message || ''}</td>
+      </tr>`).join('');
+    }
+  }
+
+  function renderHealth(rep) {
+    const box = $('healthBox');
+    remoteBusySessionId = '';
+    $('forceStopRow').style.display = 'none';
+    if (rep.serviceOk) {
+      box.className = 'report-box ok';
+      const st = rep.serverStatus || {};
+      box.textContent = `服务运行正常 (延迟 ${rep.latencyMs} ms)\n远端状态: ${st.state}` +
+        (st.sessionId ? `\n最近会话: ${st.sessionId} (${st.cameraId || '-'})` : '') +
+        (st.message ? `\n信息: ${st.message}` : '') +
+        `\n发现摄像头: ${(rep.cameras || []).length} 路`;
+      if (st.sessionId && ['PREPARING', 'RECORDING', 'STOPPING'].includes(st.state) &&
+          (!state?.stats?.streamActive || state.stats.sessionId !== st.sessionId)) {
+        remoteBusySessionId = st.sessionId;
+        $('forceStopRow').style.display = 'flex';
+      }
+    } else {
+      box.className = 'report-box err';
+      box.textContent = `检查失败: ${rep.error || '未知错误'}` + (rep.hint ? `\n排查建议: ${rep.hint}` : '');
+    }
+  }
+
+  async function refreshDevices() {
+    $('btnRefreshDev').disabled = true;
+    try {
+      const data = await api('/api/devices');
+      $('adbPathHint').textContent = data.adbPath ? `ADB: ${data.adbPath}` : '';
+      const sel = $('selDevice');
+      const prev = sel.value;
+      const devs = data.devices || [];
+      if (devs.length === 0) {
+        sel.innerHTML = '<option value="">未检测到 ADB 设备</option>';
+      } else {
+        sel.innerHTML = devs.map(d => {
+          const tag = d.isBsvLinux ? '[周视 Linux 板] ' : '';
+          return `<option value="${d.serial}">${tag}${d.serial} (${d.state})</option>`;
+        }).join('');
+        if (prev && devs.some(d => d.serial === prev)) sel.value = prev;
+      }
+    } catch (e) {
+      showToast('刷新设备失败: ' + e.message, 'error');
+    } finally {
+      $('btnRefreshDev').disabled = false;
+    }
+  }
+
+  $('btnRefreshDev').onclick = refreshDevices;
+
+  $('btnConnect').onclick = async () => {
+    const serial = $('selDevice').value;
+    if (!serial) { showToast('请先插入并选择 ADB 设备', 'error'); return; }
+    $('btnConnect').disabled = true;
+    try {
+      const rep = await api('/api/connect', {
+        serial,
+        targetHost: $('inpHost').value.trim() || '0.0.0.0',
+        ctrlPort: parseInt($('inpCtrlPort').value, 10) || 48765,
+        streamPort: parseInt($('inpStreamPort').value, 10) || 48766
+      });
+      renderHealth(rep);
+      if (rep.serviceOk) showToast('已连接并确认服务正常', 'success');
+      else showToast(rep.error || '服务检查未通过', 'error');
+    } catch (e) {
+      showToast('连接失败: ' + e.message, 'error');
+    } finally {
+      $('btnConnect').disabled = false;
+    }
+  };
+
+  $('btnDisconnect').onclick = async () => {
+    await api('/api/disconnect', {});
+    $('healthBox').className = 'report-box';
+    $('healthBox').textContent = '已断开连接';
+    $('testBox').style.display = 'none';
+    showToast('已断开 ADB 端口转发');
+  };
+
+  $('btnCheckHealth').onclick = async () => {
+    $('btnCheckHealth').disabled = true;
+    try {
+      const rep = await api('/api/health');
+      renderHealth(rep);
+      showToast(rep.serviceOk ? '服务状态正常' : '服务异常', rep.serviceOk ? 'success' : 'error');
+    } finally {
+      $('btnCheckHealth').disabled = false;
+    }
+  };
+
+  $('btnTestStream').onclick = async () => {
+    if (!selectedCamera) return;
+    $('btnTestStream').disabled = true;
+    const box = $('testBox');
+    box.style.display = 'block';
+    box.className = 'report-box';
+    box.textContent = `正在对 ${selectedCamera} 执行端到端拉流自检（校验 config、首帧 IDR、连续帧、end 统计）...`;
+    try {
+      const rep = await api('/api/test-stream', { cameraId: selectedCamera, frames: 5 });
+      if (rep.ok) {
+        box.className = 'report-box ok';
+        box.textContent = `拉流自检通过!\n摄像头: ${rep.cameraId} (${rep.width}×${rep.height}, ${rep.codec})\n首帧耗时: ${rep.firstFrameMs} ms | 总耗时: ${rep.totalMs} ms\n校验帧数: ${rep.framesChecked} (关键帧 ${rep.keyFrames}) | 丢帧: ${rep.droppedFrames} | end 校验: 通过`;
+        showToast('拉流自检通过', 'success');
+      } else {
+        box.className = 'report-box err';
+        box.textContent = `拉流自检失败: ${rep.error}`;
+        showToast('拉流自检失败', 'error');
+      }
+    } catch (e) {
+      box.className = 'report-box err';
+      box.textContent = `拉流自检出错: ${e.message}`;
+    } finally {
+      $('btnTestStream').disabled = false;
+    }
+  };
+
+  $('btnForceStop').onclick = async () => {
+    if (!remoteBusySessionId) return;
+    try {
+      await api('/api/force-stop', { sessionId: remoteBusySessionId });
+      showToast('已发送远端停止命令', 'success');
+      const rep = await api('/api/health');
+      renderHealth(rep);
+    } catch (e) {
+      showToast('停止失败: ' + e.message, 'error');
+    }
+  };
+
+  $('btnPreviewStart').onclick = async () => {
+    try {
+      await api('/api/preview/start', { cameraId: selectedCamera });
+    } catch (e) {
+      showToast(e.message, 'error');
+    }
+  };
+
+  $('btnPreviewStop').onclick = async () => {
+    try {
+      await api('/api/preview/stop', {});
+    } catch (e) {
+      showToast(e.message, 'error');
+    }
+  };
+
+  $('btnRecStart').onclick = async () => {
+    try {
+      await api('/api/record/start', { cameraId: selectedCamera });
+      showToast('已开始录制', 'success');
+    } catch (e) {
+      showToast(e.message, 'error');
+    }
+  };
+
+  $('btnRecStop').onclick = async () => {
+    try {
+      const res = await api('/api/record/stop', {});
+      if (res.record) {
+        showToast(`${res.record.state === 'COMPLETED' ? '录制已保存' : '录制中断'}: ${res.record.fileName}`,
+          res.record.state === 'COMPLETED' ? 'success' : 'error');
+      }
+    } catch (e) {
+      showToast(e.message, 'error');
+    }
+  };
+
+  $('btnSnapshot').onclick = () => {
+    const a = document.createElement('a');
+    a.href = canvas.toDataURL('image/png');
+    a.download = `snapshot_${selectedCamera || 'bsv'}_${Date.now()}.png`;
+    a.click();
+  };
+
+  $('btnSetSaveDir').onclick = async () => {
+    try {
+      await api('/api/savedir', { dir: $('inpSaveDir').value.trim() });
+      showToast('保存目录已更新', 'success');
+    } catch (e) {
+      showToast(e.message, 'error');
+    }
+  };
+
+  $('btnOpenDir').onclick = async () => {
+    await api('/api/open-dir', {});
+  };
+
+  connectWS();
+  refreshDevices();
+})();
+</script>
+</body>
+</html>

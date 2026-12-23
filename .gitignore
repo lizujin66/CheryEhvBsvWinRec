@@ -1,0 +1,6 @@
+dist/
+recordings/
+*.exe
+*.mp4
+*.log
+.DS_Store
