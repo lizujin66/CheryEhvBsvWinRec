@@ -378,6 +378,9 @@ func (m *Manager) CheckHealth() *HealthReport {
 			hint = "请确认 Linux 板端服务已启动且监听在 0.0.0.0（或 127.0.0.1）；若绑定了固定内网 IP，请在「目标监听 IP」中填写该 IP。"
 		} else if tunnel.Mode == "ip_bridge" {
 			hint = fmt.Sprintf("固定 IP 桥接已启动，但无法连接到 %s:%d，请检查板端服务是否监听在该地址与端口。", tunnel.TargetHost, tunnel.RemoteCtrlPort)
+			if diag := tunnel.BridgeDiagnostic(); diag != "" {
+				hint += " 桥接详情: " + diag
+			}
 		}
 		return &HealthReport{
 			Connected: true,

@@ -3,6 +3,7 @@ package adb
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -42,8 +43,52 @@ type Tunnel struct {
 	adbPath     string
 	bridgeCmd   *exec.Cmd
 	bridgeStdin io.WriteCloser
+	bridgeState *bridgeState
 	mu          sync.Mutex
 	closed      bool
+}
+
+type bridgeState struct {
+	mu      sync.Mutex
+	lastErr string
+	exited  bool
+}
+
+func (b *bridgeState) noteLine(line string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if strings.HasPrefix(line, "BRIDGE_ERR ") || strings.HasPrefix(line, "BRIDGE_EXIT ") {
+		b.lastErr = line
+	}
+}
+
+func (b *bridgeState) markExited() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.exited = true
+}
+
+func (b *bridgeState) diagnostic() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.lastErr != "" {
+		if b.exited {
+			return b.lastErr + " (桥接进程已退出)"
+		}
+		return b.lastErr
+	}
+	if b.exited {
+		return "桥接进程已意外退出"
+	}
+	return ""
+}
+
+// BridgeDiagnostic returns the latest diagnostic message from the remote IP bridge, if any.
+func (t *Tunnel) BridgeDiagnostic() string {
+	if t == nil || t.bridgeState == nil {
+		return ""
+	}
+	return t.bridgeState.diagnostic()
 }
 
 // CtrlAddr returns the local host:port for HTTP control requests.
@@ -285,7 +330,7 @@ func (m *Manager) OpenTunnel(serial, targetHost string, remoteCtrlPort, remoteSt
 	}
 
 	// Case 2: Fixed non-loopback IPv4 -> launch Python TCP bridge on Linux board, then adb forward to bridge.
-	bridgeCmd, bridgeStdin, bCtrl, bStream, err := startRemoteBridge(adbPath, serial, targetHost, remoteCtrlPort, remoteStreamPort)
+	bridgeCmd, bridgeStdin, bridgeSt, bCtrl, bStream, err := startRemoteBridge(adbPath, serial, targetHost, remoteCtrlPort, remoteStreamPort)
 	if err != nil {
 		return nil, err
 	}
@@ -318,6 +363,7 @@ func (m *Manager) OpenTunnel(serial, targetHost string, remoteCtrlPort, remoteSt
 		adbPath:          adbPath,
 		bridgeCmd:        bridgeCmd,
 		bridgeStdin:      bridgeStdin,
+		bridgeState:      bridgeSt,
 	}, nil
 }
 
@@ -344,13 +390,22 @@ def pipe(a,b):
   try: b.shutdown(socket.SHUT_WR)
   except OSError: pass
 def handle(c,port):
+ u=None
  try:
-  u=socket.create_connection((host,port),timeout=5)
+  u=socket.create_connection((host,port),timeout=2,source_address=("127.0.0.1",0))
+ except OSError:
+  try:
+   u=socket.create_connection((host,port),timeout=5)
+  except OSError as e:
+   print(f"BRIDGE_ERR {port} {e}",flush=True)
+   c.close(); return
+ try:
   u.settimeout(None)
   c.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
   u.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
- except OSError:
-  c.close(); return
+ except OSError as e:
+  print(f"BRIDGE_ERR {port} {e}",flush=True)
+  c.close(); u.close(); return
  t1=threading.Thread(target=pipe,args=(c,u),daemon=True)
  t2=threading.Thread(target=pipe,args=(u,c),daemon=True)
  t1.start(); t2.start(); t1.join(); t2.join()
@@ -370,59 +425,77 @@ def serve(port):
 s1,p1=serve(cp)
 s2,p2=serve(sp)
 print(f"BRIDGE_PORTS {p1} {p2}",flush=True)
-try: sys.stdin.read()
-except Exception: pass
+try:
+ while os.read(0,1024): pass
+ print("BRIDGE_EXIT stdin_eof",flush=True)
+except Exception as e:
+ print(f"BRIDGE_EXIT {e}",flush=True)
 os._exit(0)
 `
 
-func startRemoteBridge(adbPath, serial, targetHost string, remoteCtrlPort, remoteStreamPort int) (*exec.Cmd, io.WriteCloser, int, int, error) {
-	cmd := exec.Command(adbPath, "-s", serial, "shell", "python3", "-u", "-c",
-		remoteBridgeScript, targetHost, strconv.Itoa(remoteCtrlPort), strconv.Itoa(remoteStreamPort))
+func buildRemoteBridgeCommand(targetHost string, remoteCtrlPort, remoteStreamPort int) string {
+	encoded := base64.StdEncoding.EncodeToString([]byte(remoteBridgeScript))
+	// adb shell joins arguments with spaces and passes them to /bin/sh -c without quoting.
+	// Encode the Python script as base64 inside a single-quoted string so BusyBox /bin/sh
+	// never tries to parse Python parentheses, quotes, or newlines.
+	return fmt.Sprintf(
+		`python3 -u -c 'import base64;exec(base64.b64decode("%s").decode())' %s %d %d`,
+		encoded, targetHost, remoteCtrlPort, remoteStreamPort,
+	)
+}
+
+func startRemoteBridge(adbPath, serial, targetHost string, remoteCtrlPort, remoteStreamPort int) (*exec.Cmd, io.WriteCloser, *bridgeState, int, int, error) {
+	remoteCmd := buildRemoteBridgeCommand(targetHost, remoteCtrlPort, remoteStreamPort)
+	cmd := exec.Command(adbPath, "-s", serial, "shell", remoteCmd)
 	hideWindow(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, nil, 0, 0, fmt.Errorf("create bridge stdin: %w", err)
+		return nil, nil, nil, 0, 0, fmt.Errorf("create bridge stdin: %w", err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, nil, 0, 0, fmt.Errorf("create bridge stdout: %w", err)
+		return nil, nil, nil, 0, 0, fmt.Errorf("create bridge stdout: %w", err)
 	}
 	cmd.Stderr = cmd.Stdout
 	if err := cmd.Start(); err != nil {
-		return nil, nil, 0, 0, fmt.Errorf("启动板端固定IP桥接进程失败: %w", err)
+		return nil, nil, nil, 0, 0, fmt.Errorf("启动板端固定IP桥接进程失败: %w", err)
 	}
 
+	state := &bridgeState{}
 	type result struct {
 		p1, p2 int
 		err    error
 	}
 	ch := make(chan result, 1)
 	go func() {
+		defer state.markExited()
 		scanner := bufio.NewScanner(stdout)
 		var lastLine string
+		reported := false
 		for scanner.Scan() {
 			line := strings.TrimSpace(strings.ReplaceAll(scanner.Text(), "\r", ""))
 			if line != "" {
 				lastLine = line
+				state.noteLine(line)
 			}
-			if strings.HasPrefix(line, "BRIDGE_PORTS ") {
+			if !reported && strings.HasPrefix(line, "BRIDGE_PORTS ") {
 				parts := strings.Fields(line)
 				if len(parts) == 3 {
 					p1, e1 := strconv.Atoi(parts[1])
 					p2, e2 := strconv.Atoi(parts[2])
 					if e1 == nil && e2 == nil && p1 > 0 && p2 > 0 {
+						reported = true
 						ch <- result{p1: p1, p2: p2}
-						// Keep draining stdout so remote python never blocks on write.
-						_, _ = io.Copy(io.Discard, stdout)
-						return
 					}
 				}
 			}
 		}
-		if lastLine == "" {
-			lastLine = "bridge exited before reporting ports"
+		if !reported {
+			if lastLine == "" {
+				lastLine = "bridge exited before reporting ports"
+			}
+			ch <- result{err: fmt.Errorf("板端固定IP桥接启动失败: %s", lastLine)}
 		}
-		ch <- result{err: fmt.Errorf("板端固定IP桥接启动失败: %s", lastLine)}
 	}()
 
 	select {
@@ -431,13 +504,13 @@ func startRemoteBridge(adbPath, serial, targetHost string, remoteCtrlPort, remot
 			_ = stdin.Close()
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
-			return nil, nil, 0, 0, res.err
+			return nil, nil, nil, 0, 0, res.err
 		}
-		return cmd, stdin, res.p1, res.p2, nil
+		return cmd, stdin, state, res.p1, res.p2, nil
 	case <-time.After(8 * time.Second):
 		_ = stdin.Close()
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return nil, nil, 0, 0, errors.New("等待板端固定IP桥接就绪超时")
+		return nil, nil, nil, 0, 0, errors.New("等待板端固定IP桥接就绪超时")
 	}
 }
