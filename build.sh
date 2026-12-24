@@ -11,7 +11,7 @@ go test ./...
 
 echo "[2/2] Cross-compiling Windows x64 standalone exe..."
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
-  go build -trimpath -ldflags="-s -w" \
+  go build -buildvcs=false -trimpath -ldflags="-s -w" \
   -o dist/CheryEhvBsvClient.exe \
   ./cmd/bsv-win-client
 
